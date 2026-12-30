@@ -73,6 +73,44 @@ test('50, 100, and 300 character requests preserve text; timings are mocked only
   });
 });
 
+test('long text analyzes up to five chunks in parallel while preserving order', async () => {
+  const sentence = '我'.repeat(299) + '。';
+  const text = sentence.repeat(6);
+  let active = 0;
+  let maxActive = 0;
+  let calls = 0;
+  await withMockedFetch(async (_url, options) => {
+    const chunk = JSON.parse(options.body).messages.at(-1).content;
+    active++;
+    calls++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    active--;
+    const words = Array.from(chunk, character => character === '。'
+      ? { text: character, pinyin: '', meaning: '', role: 'other' }
+      : { text: character, pinyin: 'wǒ', meaning: '나', role: 'other' });
+    return {
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: JSON.stringify({ sentences: [{
+          text: chunk,
+          ko: '나.',
+          en: 'I.',
+          words,
+        }] }) } }],
+      }),
+    };
+  }, async () => {
+    const res = response();
+    await handler({ method: 'POST', body: { text } }, res);
+    assert.equal(res.code, 200);
+    assert.equal(calls, 6);
+    assert.equal(maxActive, 5);
+    assert.equal(res.body.sentences.map(sentence => sentence.text).join(''), text);
+    assert.equal(res.body.partial, false);
+  });
+});
+
 test('punctuation-free input is not lost when the AI response is incomplete', async () => {
   const source = '我們找到袋鼠拍了照片完成了任務';
   await withMockedFetch(mockAI({
