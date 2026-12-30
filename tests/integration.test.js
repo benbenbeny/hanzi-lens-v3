@@ -86,8 +86,41 @@ test('punctuation-free input is not lost when the AI response is incomplete', as
   });
 });
 
+test('complete comma-linked clauses return one sentence card with translations', async () => {
+  const text = '我们拍了照，完成了任务，急忙赶回起点。';
+  await withMockedFetch(mockAI({
+    sentences: [
+      { text: '我们拍了照，', ko: '사진을 찍었다,', en: 'Took photos,', words: [
+        { text: '我们', pinyin: 'wǒ men', meaning: '우리', role: 'subject' },
+        { text: '拍了照', pinyin: 'pāi le zhào', meaning: '사진을 찍다', role: 'predicate' },
+        { text: '，', pinyin: '', meaning: '', role: 'other' },
+      ] },
+      { text: '完成了任务，', ko: '임무를 완수했다,', en: 'completed the task,', words: [
+        { text: '完成了', pinyin: 'wán chéng le', meaning: '완수하다', role: 'predicate' },
+        { text: '任务', pinyin: 'rèn wu', meaning: '임무', role: 'other' },
+        { text: '，', pinyin: '', meaning: '', role: 'other' },
+      ] },
+      { text: '急忙赶回起点。', ko: '서둘러 출발점으로 돌아갔다.', en: 'hurried back to the starting point.', words: [
+        { text: '急忙', pinyin: 'jí máng', meaning: '급히', role: 'other' },
+        { text: '赶回', pinyin: 'gǎn huí', meaning: '서둘러 돌아가다', role: 'predicate' },
+        { text: '起点', pinyin: 'qǐ diǎn', meaning: '출발점', role: 'other' },
+        { text: '。', pinyin: '', meaning: '', role: 'other' },
+      ] },
+    ],
+  }), async () => {
+    const res = response();
+    await handler({ method: 'POST', body: { text } }, res);
+    assert.equal(res.code, 200);
+    assert.equal(res.body.sentences.length, 1);
+    assert.equal(res.body.sentences[0].text, text);
+    assert.ok(res.body.sentences[0].ko);
+    assert.ok(res.body.sentences[0].en);
+    assert.equal(res.body.partial, false);
+  });
+});
+
 test('one AI request failure does not discard successful or failed source chunks', async () => {
-  const source = '我'.repeat(301);
+  const source = '我'.repeat(300) + '。我';
   await withMockedFetch(async (_url, options) => {
     const text = JSON.parse(options.body).messages.at(-1).content;
     if (text.length === 1) throw Error('temporary AI failure');

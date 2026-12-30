@@ -1,7 +1,7 @@
 const MODEL = process.env.OPENAI_MODEL || 'gpt-4.1-mini';
 const OCR_MODEL = process.env.OPENAI_OCR_MODEL || MODEL;
 const MAX_CHUNK_LENGTH = 300;
-const SENTENCE_END = new Set(Array.from('。！？!?；;\n'));
+const SENTENCE_END = new Set(Array.from('。！？!?…'));
 const CLOSING_PUNCTUATION = new Set(Array.from('”’」』】）》)]}'));
 const HAN = /\p{Script=Han}/u;
 
@@ -26,13 +26,6 @@ function chunks(text, max = MAX_CHUNK_LENGTH) {
       out.push(current);
       current = '';
     }
-    while (part.length > max) {
-      if (current) {
-        out.push(current);
-        current = '';
-      }
-      out.push(part.splice(0, max).join(''));
-    }
     current += part.join('');
   }
   if (current) out.push(current);
@@ -56,7 +49,23 @@ function align(source, words) {
     cursor = at + word.text.length;
   }
   if (cursor < source.length) out.push({ text: source.slice(cursor), pinyin: '', meaning: '', role: 'other' });
-  return out.length ? out : [{ text: source, pinyin: '', meaning: '', role: 'other' }];
+  const compact = [];
+  let leadingWhitespace = '';
+  for (const word of out.length ? out : [{ text: source, pinyin: '', meaning: '', role: 'other' }]) {
+    if (/^\s*$/u.test(word.text)) {
+      if (compact.length) compact[compact.length - 1].text += word.text;
+      else leadingWhitespace += word.text;
+      continue;
+    }
+    word.text = leadingWhitespace + word.text;
+    leadingWhitespace = '';
+    compact.push(word);
+  }
+  if (leadingWhitespace) {
+    if (compact.length) compact[compact.length - 1].text += leadingWhitespace;
+    else compact.push({ text: leadingWhitespace, pinyin: '', meaning: '', role: 'other' });
+  }
+  return compact;
 }
 
 function incompleteWords(words) {
@@ -91,15 +100,40 @@ async function ai(messages, { ocr = false } = {}) {
 }
 
 const prompt = `You are an expert Chinese tutor. Return JSON only in this shape: {"sentences":[{"text":"an exact consecutive substring of the input","ko":"complete natural Korean translation of this sentence","en":"complete natural English translation of this sentence","words":[{"text":"one exact Chinese word or punctuation span","pinyin":"contextual tone-marked pinyin, or empty only for punctuation","meaning":"concise Korean meaning, or empty only for punctuation","role":"subject|predicate|other"}]}]}.
-Support both Simplified and Traditional Chinese. Split at existing sentence punctuation and infer natural sentence boundaries in unpunctuated text. Preserve every source character, punctuation mark, whitespace, and original character form exactly. The concatenation of sentence text fields must equal the entire input exactly and in order.
+Support both Simplified and Traditional Chinese. Split sentences only at full stops, question marks, and exclamation marks. Commas and semicolons join clauses within the same sentence; do not turn each clause into a separate sentence. If sentence punctuation is absent, infer a boundary only between complete, independent sentences. Preserve every source character, punctuation mark, whitespace, and original character form exactly. The concatenation of sentence text fields must equal the entire input exactly and in order.
 Segment every Chinese word; do not omit words or combine a whole sentence into one token. Give contextual pinyin and a concise Korean meaning for every Chinese word. Use no Korean Hanja readings. Include punctuation in word text so word text concatenation exactly equals sentence text. Mark grammatical subjects and full predicates (including complements and objects) where clear; otherwise use other. Provide Korean and English translation for every sentence. Do not add grammar commentary or extra fields.`;
 
 const ocrPrompt = `You are a meticulous Chinese OCR transcriber. Return JSON only as {"text":"..."}. Transcribe ALL visible Chinese text in reading order, preserving every Simplified or Traditional Chinese character, punctuation mark, paragraph break, and spacing exactly as shown. Do not translate, normalize, summarize, omit, or invent characters or punctuation.`;
 
+function withoutClosingPunctuation(text) {
+  const chars = Array.from(text.trimEnd());
+  while (chars.length && CLOSING_PUNCTUATION.has(chars[chars.length - 1])) chars.pop();
+  return chars.join('').trimEnd();
+}
+
 function recover(chunk, data) {
   const result = [];
   let cursor = 0;
+  let prefix = '';
   const sentenceItems = Array.isArray(data?.sentences) ? data.sentences : [];
+
+  function append(sentence) {
+    const previous = result[result.length - 1];
+    const previousEnd = previous ? withoutClosingPunctuation(previous.text) : '';
+    const currentStart = sentence.text.trimStart();
+    const continuesPrevious = /[,，、;；:：]$/u.test(previousEnd || '')
+      || /^[,，、;；:：]/u.test(currentStart);
+    if (previous && continuesPrevious) {
+      previous.text += sentence.text;
+      previous.words = align(previous.text, [...previous.words, ...sentence.words]);
+      previous.ko = [previous.ko, sentence.ko].filter(Boolean).join(' ');
+      previous.en = [previous.en, sentence.en].filter(Boolean).join(' ');
+      if (sentence.warning) previous.warning = sentence.warning;
+      if (sentence.error) previous.error = sentence.error;
+    } else {
+      result.push(sentence);
+    }
+  }
 
   for (const item of sentenceItems) {
     if (typeof item?.text !== 'string' || !item.text) continue;
@@ -107,12 +141,22 @@ function recover(chunk, data) {
     if (at < 0) continue;
     if (at > cursor) {
       const gap = chunk.slice(cursor, at);
-      const words = align(gap, []);
-      result.push({ text: gap, words, ko: '', en: '', warning: '일부 단어 분석 누락' });
+      if (!HAN.test(gap)) {
+        prefix += gap;
+      } else {
+        append({ text: gap, words: align(gap, []), ko: '', en: '', warning: '일부 단어 분석 누락' });
+      }
     }
-    const words = align(item.text, item.words);
-    result.push({
-      text: item.text,
+    if (!item.text.trim()) {
+      prefix += item.text;
+      cursor = at + item.text.length;
+      continue;
+    }
+    const text = prefix + item.text;
+    prefix = '';
+    const words = align(text, item.words);
+    append({
+      text,
       words,
       ko: typeof item.ko === 'string' ? item.ko : '',
       en: typeof item.en === 'string' ? item.en : '',
@@ -123,21 +167,48 @@ function recover(chunk, data) {
 
   if (cursor < chunk.length) {
     const gap = chunk.slice(cursor);
-    const words = align(gap, []);
-    result.push({ text: gap, words, ko: '', en: '', warning: '일부 단어 분석 누락' });
+    if (!HAN.test(gap) && result.length) {
+      const previous = result[result.length - 1];
+      previous.text += prefix + gap;
+      previous.words = align(previous.text, previous.words);
+      prefix = '';
+    } else if (HAN.test(gap)) {
+      const text = prefix + gap;
+      prefix = '';
+      append({ text, words: align(text, []), ko: '', en: '', warning: '일부 단어 분석 누락' });
+    }
+  }
+
+  if (prefix && result.length) {
+    const previous = result[result.length - 1];
+    previous.text += prefix;
+    previous.words = align(previous.text, previous.words);
+    prefix = '';
   }
 
   if (cursor === 0) {
-    const words = align(chunk, data?.words);
+    const words = align(chunk, [
+      ...(Array.isArray(data?.words) ? data.words : []),
+      ...sentenceItems.flatMap(item => Array.isArray(item?.words) ? item.words : []),
+    ]);
     return [{
       text: chunk,
       words,
-      ko: String(data?.ko || ''),
-      en: String(data?.en || ''),
+      ko: String(data?.ko || sentenceItems.map(item => item?.ko || '').filter(Boolean).join(' ')),
+      en: String(data?.en || sentenceItems.map(item => item?.en || '').filter(Boolean).join(' ')),
       warning: '문장 경계 또는 단어 분석 확인 필요',
     }];
   }
-  return result;
+  if (!result.length) {
+    return [{
+      text: chunk,
+      words: align(chunk, sentenceItems.flatMap(item => Array.isArray(item?.words) ? item.words : [])),
+      ko: '',
+      en: '',
+      warning: '문장 분석 응답이 비어 있어 원문을 유지했습니다.',
+    }];
+  }
+  return result.filter(sentence => sentence.text.trim() || sentence.words.some(word => HAN.test(word.text)));
 }
 
 async function analyze(chunk) {
