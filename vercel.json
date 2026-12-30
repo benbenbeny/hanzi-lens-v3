@@ -1,0 +1,1 @@
+{"version":2,"rewrites":[{"source":"/api/analyze","destination":"/api/analyze.js"},{"source":"/","destination":"/public/index.html"},{"source":"/manifest.webmanifest","destination":"/public/manifest.webmanifest"}]}
