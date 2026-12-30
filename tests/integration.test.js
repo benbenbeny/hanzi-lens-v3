@@ -47,7 +47,12 @@ test('50, 100, and 300 character requests preserve text; timings are mocked only
           text,
           ko: '나.',
           en: 'I.',
-          words: [{ text, pinyin: 'wǒ', meaning: '나', role: 'subject' }],
+          words: Array.from({ length }, () => ({
+            text: '我',
+            pinyin: 'wǒ',
+            meaning: '나',
+            role: 'subject',
+          })),
         }],
       }, request => {
         calls++;
@@ -115,6 +120,55 @@ test('complete comma-linked clauses return one sentence card with translations',
     assert.equal(res.body.sentences[0].text, text);
     assert.ok(res.body.sentences[0].ko);
     assert.ok(res.body.sentences[0].en);
+    assert.equal(res.body.partial, false);
+  });
+});
+
+test('incomplete sentence analysis is retried and completed without losing source text', async () => {
+  const text = '我们虽然没有得到第一名，但是仍然很开心。';
+  let calls = 0;
+  const originalResponse = {
+    sentences: [{ text, ko: '', en: '', words: [] }],
+  };
+  const repairedResponse = {
+    sentences: [{
+      text,
+      ko: '우리는 비록 1등을 하지 못했지만 그래도 매우 기쁘다.',
+      en: 'Although we did not get first place, we are still very happy.',
+      words: [
+        { text: '我们', pinyin: 'wǒ men', meaning: '우리', role: 'subject' },
+        { text: '虽然', pinyin: 'suī rán', meaning: '비록', role: 'other' },
+        { text: '没有', pinyin: 'méi yǒu', meaning: '~하지 못하다', role: 'other' },
+        { text: '得到', pinyin: 'dé dào', meaning: '얻다', role: 'predicate' },
+        { text: '第一名', pinyin: 'dì yī míng', meaning: '1등', role: 'other' },
+        { text: '，', pinyin: '', meaning: '', role: 'other' },
+        { text: '但是', pinyin: 'dàn shì', meaning: '하지만', role: 'other' },
+        { text: '仍然', pinyin: 'réng rán', meaning: '여전히', role: 'other' },
+        { text: '很', pinyin: 'hěn', meaning: '매우', role: 'other' },
+        { text: '开心', pinyin: 'kāi xīn', meaning: '기쁘다', role: 'predicate' },
+        { text: '。', pinyin: '', meaning: '', role: 'other' },
+      ],
+    }],
+  };
+  await withMockedFetch(async (_url, options) => {
+    const request = JSON.parse(options.body);
+    calls++;
+    const isRepair = request.messages[0].content.includes('repair request');
+    return {
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: JSON.stringify(isRepair ? repairedResponse : originalResponse) } }],
+      }),
+    };
+  }, async () => {
+    const res = response();
+    await handler({ method: 'POST', body: { text } }, res);
+    assert.equal(res.code, 200);
+    assert.equal(calls, 2);
+    assert.equal(res.body.sentences.length, 1);
+    assert.equal(res.body.sentences[0].text, text);
+    assert.equal(res.body.sentences[0].words.map(word => word.text).join(''), text);
+    assert.equal(res.body.sentences[0].ko, repairedResponse.sentences[0].ko);
     assert.equal(res.body.partial, false);
   });
 });

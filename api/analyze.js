@@ -72,9 +72,37 @@ function incompleteWords(words) {
   return words.some(word => HAN.test(word.text) && (!word.pinyin.trim() || !word.meaning.trim()));
 }
 
-async function ai(messages, { ocr = false } = {}) {
+function undersegmented(text, words) {
+  const hanCount = Array.from(text).filter(character => HAN.test(character)).length;
+  const hanWords = words.filter(word => HAN.test(word.text));
+  return hanCount >= 6 && hanWords.length === 1
+    && Array.from(hanWords[0].text).filter(character => HAN.test(character)).length >= 6;
+}
+
+function needsRepair(sentence) {
+  if (!HAN.test(sentence.text)) return false;
+  return sentence.error || sentence.warning || incompleteWords(sentence.words)
+    || undersegmented(sentence.text, sentence.words) || !sentence.ko || !sentence.en;
+}
+
+function isComplete(sentence) {
+  return !sentence.error && !sentence.warning && !incompleteWords(sentence.words)
+    && !undersegmented(sentence.text, sentence.words) && !!sentence.ko && !!sentence.en;
+}
+
+function quality(sentences) {
+  return sentences.reduce((score, sentence) => {
+    const annotatedHan = sentence.words.reduce((total, word) =>
+      total + (HAN.test(word.text) && word.pinyin.trim() && word.meaning.trim()
+        ? Array.from(word.text).filter(character => HAN.test(character)).length
+        : 0), 0);
+    return score + annotatedHan * 10 + (sentence.ko ? 1 : 0) + (sentence.en ? 1 : 0);
+  }, 0);
+}
+
+async function ai(messages, { ocr = false, timeoutMs = 35000 } = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 35000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
@@ -102,6 +130,9 @@ async function ai(messages, { ocr = false } = {}) {
 const prompt = `You are an expert Chinese tutor. Return JSON only in this shape: {"sentences":[{"text":"an exact consecutive substring of the input","ko":"complete natural Korean translation of this sentence","en":"complete natural English translation of this sentence","words":[{"text":"one exact Chinese word or punctuation span","pinyin":"contextual tone-marked pinyin, or empty only for punctuation","meaning":"concise Korean meaning, or empty only for punctuation","role":"subject|predicate|other"}]}]}.
 Support both Simplified and Traditional Chinese. Split sentences only at full stops, question marks, and exclamation marks. Commas and semicolons join clauses within the same sentence; do not turn each clause into a separate sentence. If sentence punctuation is absent, infer a boundary only between complete, independent sentences. Preserve every source character, punctuation mark, whitespace, and original character form exactly. The concatenation of sentence text fields must equal the entire input exactly and in order.
 Segment every Chinese word; do not omit words or combine a whole sentence into one token. Give contextual pinyin and a concise Korean meaning for every Chinese word. Use no Korean Hanja readings. Include punctuation in word text so word text concatenation exactly equals sentence text. Mark grammatical subjects and full predicates (including complements and objects) where clear; otherwise use other. Provide Korean and English translation for every sentence. Do not add grammar commentary or extra fields.`;
+
+const repairPrompt = `${prompt}
+This is a repair request because the previous result was incomplete. Analyze the entire input; return one complete sentence entry (unless terminal sentence punctuation clearly separates multiple sentences), with every Chinese word segmented and annotated. Never return an empty words array for Chinese text.`;
 
 const ocrPrompt = `You are a meticulous Chinese OCR transcriber. Return JSON only as {"text":"..."}. Transcribe ALL visible Chinese text in reading order, preserving every Simplified or Traditional Chinese character, punctuation mark, paragraph break, and spacing exactly as shown. Do not translate, normalize, summarize, omit, or invent characters or punctuation.`;
 
@@ -160,7 +191,9 @@ function recover(chunk, data) {
       words,
       ko: typeof item.ko === 'string' ? item.ko : '',
       en: typeof item.en === 'string' ? item.en : '',
-      ...((incompleteWords(words) || !item.ko || !item.en) ? { warning: '일부 단어 분석 누락' } : {}),
+      ...((incompleteWords(words) || undersegmented(item.text, words) || !item.ko || !item.en)
+        ? { warning: '일부 단어 분석 누락' }
+        : {}),
     });
     cursor = at + item.text.length;
   }
@@ -208,18 +241,26 @@ function recover(chunk, data) {
       warning: '문장 분석 응답이 비어 있어 원문을 유지했습니다.',
     }];
   }
-  return result.filter(sentence => sentence.text.trim() || sentence.words.some(word => HAN.test(word.text)));
+  const visible = result.filter(sentence => sentence.text.trim() || sentence.words.some(word => HAN.test(word.text)));
+  return visible.length ? visible : [{
+    text: chunk,
+    words: align(chunk, sentenceItems.flatMap(item => Array.isArray(item?.words) ? item.words : [])),
+    ko: '',
+    en: '',
+    warning: '문장 분석 응답이 비어 있어 원문을 유지했습니다.',
+  }];
 }
 
 async function analyze(chunk) {
+  let initial;
   try {
     const data = await ai([
       { role: 'system', content: prompt },
       { role: 'user', content: chunk },
     ]);
-    return recover(chunk, data);
+    initial = recover(chunk, data);
   } catch (error) {
-    return [{
+    initial = [{
       text: chunk,
       words: align(chunk, []),
       ko: '',
@@ -227,6 +268,24 @@ async function analyze(chunk) {
       error: error.message,
     }];
   }
+  const repaired = await Promise.all(initial.map(async sentence => {
+    if (!needsRepair(sentence)) return [sentence];
+    try {
+      const data = await ai([
+        { role: 'system', content: repairPrompt },
+        { role: 'user', content: sentence.text },
+      ], { timeoutMs: 12000 });
+      const result = recover(sentence.text, data);
+      if (result.every(isComplete) || quality(result) > quality([sentence])) return result;
+      return [sentence];
+    } catch (error) {
+      return [{
+        ...sentence,
+        error: sentence.error || `재분석 실패: ${error.message}`,
+      }];
+    }
+  }));
+  return repaired.flat();
 }
 
 module.exports = async (req, res) => {
