@@ -1,5 +1,6 @@
-const {test}=require('node:test'),assert=require('node:assert/strict'),{align,split}=require('../api/analyze')._test;
-test('50 characters one request',()=>{const s='我今天在学校学习中文。'.repeat(5);assert.deepEqual(split(s),[s])});
-test('long source preserved',()=>{const s='我们一起学习中文。'.repeat(100);assert.equal(split(s).join(''),s)});
-test('word grouping and original preserved',()=>{const s='我学习中文。';const a=align(s,[{text:'我',meaning:'나',pinyin:'wǒ',role:'subject'},{text:'学习',meaning:'공부하다',pinyin:'xué xí',role:'predicate'},{text:'中文',meaning:'중국어',pinyin:'zhōng wén',role:'other'}]);assert.equal(a.map(x=>x.text).join(''),s);assert.equal(a[1].meaning,'공부하다')});
-test('bad segment does not discard source',()=>{assert.equal(align('你好！',[{text:'再见',role:'other'}]).map(x=>x.text).join(''),'你好！')});
+const {test}=require('node:test'),assert=require('node:assert/strict'),{chunks,align,recover}=require('../api/analyze')._test;
+test('50 characters one AI call',()=>{const s='我今天在学校学习中文。'.repeat(5);assert.deepEqual(chunks(s),[s])});
+test('punctuation-free OCR is split and fully preserved',()=>{const s='我们找到了袋鼠拍了照片完成了任务'.repeat(30);const p=chunks(s);assert.ok(p.length>1);assert.equal(p.join(''),s);assert.ok(p.every(x=>x.length<=85))});
+test('word mismatch keeps original Chinese',()=>{const s='我们找到袋鼠。';const a=align(s,[{text:'我们',pinyin:'wǒ men',meaning:'우리',role:'subject'},{text:'袋鼠',pinyin:'dài shǔ',meaning:'캥거루',role:'other'}]);assert.equal(a.map(x=>x.text).join(''),s)});
+test('bad sentence boundary does not erase translation',()=>{const s='我们找到袋鼠。';const a=recover(s,{ko:'우리는 캥거루를 찾았다.',en:'We found a kangaroo.',sentences:[{text:'我们找到了袋鼠。',ko:'우리는 캥거루를 찾았다.',en:'We found a kangaroo.'}]});assert.equal(a.map(x=>x.text).join(''),s);assert.ok(a[0].ko)});
+test('multiple sentences preserve order and translation',()=>{const s='你好。谢谢。';const a=recover(s,{sentences:[{text:'你好。',ko:'안녕',en:'Hello'},{text:'谢谢。',ko:'고마워',en:'Thanks'}]});assert.equal(a.length,2);assert.equal(a.map(x=>x.text).join(''),s)});
