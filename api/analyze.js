@@ -1,11 +1,10 @@
 const MODEL = process.env.OPENAI_MODEL || 'gpt-4.1-mini';
 const OCR_MODEL = process.env.OPENAI_OCR_MODEL || MODEL;
-const MAX_CHUNK_LENGTH = 300;
 const SENTENCE_END = new Set(Array.from('。！？!?…'));
 const CLOSING_PUNCTUATION = new Set(Array.from('”’」』】）》)]}'));
 const HAN = /\p{Script=Han}/u;
 
-function chunks(text, max = MAX_CHUNK_LENGTH) {
+function chunks(text) {
   const chars = Array.from(text);
   const sentences = [];
   let start = 0;
@@ -17,19 +16,7 @@ function chunks(text, max = MAX_CHUNK_LENGTH) {
     start = i + 1;
   }
   if (start < chars.length) sentences.push(chars.slice(start).join(''));
-
-  const out = [];
-  let current = '';
-  for (const sentence of sentences) {
-    const part = Array.from(sentence);
-    if (current && Array.from(current).length + part.length > max) {
-      out.push(current);
-      current = '';
-    }
-    current += part.join('');
-  }
-  if (current) out.push(current);
-  return out;
+  return sentences;
 }
 
 function align(source, words) {
@@ -80,7 +67,7 @@ function undersegmented(text, words) {
 }
 
 function needsRepair(sentence) {
-  if (!HAN.test(sentence.text)) return false;
+  if (sentence.error || !HAN.test(sentence.text)) return false;
   return sentence.error || sentence.warning || incompleteWords(sentence.words)
     || undersegmented(sentence.text, sentence.words) || !sentence.ko || !sentence.en;
 }
@@ -270,7 +257,7 @@ async function analyze(chunk) {
     const data = await ai([
       { role: 'system', content: prompt },
       { role: 'user', content: chunk },
-    ]);
+    ], { timeoutMs: 22000 });
     initial = recover(chunk, data);
   } catch (error) {
     initial = [{
@@ -287,7 +274,7 @@ async function analyze(chunk) {
       const data = await ai([
         { role: 'system', content: repairPrompt },
         { role: 'user', content: sentence.text },
-      ], { timeoutMs: 12000 });
+      ], { timeoutMs: 8000 });
       const result = recover(sentence.text, data);
       if (result.every(isComplete) || quality(result) > quality([sentence])) return result;
       return [sentence];
