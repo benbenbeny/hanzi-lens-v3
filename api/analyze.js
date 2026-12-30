@@ -100,6 +100,19 @@ function quality(sentences) {
   }, 0);
 }
 
+async function mapConcurrent(items, limit, callback) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await callback(items[index]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 async function ai(messages, { ocr = false, timeoutMs = 35000 } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -317,10 +330,8 @@ module.exports = async (req, res) => {
 
     const inputChunks = chunks(text);
     const sentences = [];
-    for (let i = 0; i < inputChunks.length; i += 3) {
-      const groups = await Promise.all(inputChunks.slice(i, i + 3).map(analyze));
-      for (const group of groups) sentences.push(...group);
-    }
+    const groups = await mapConcurrent(inputChunks, 5, analyze);
+    for (const group of groups) sentences.push(...group);
     return res.json({
       sentences,
       partial: sentences.some(sentence =>
@@ -331,4 +342,4 @@ module.exports = async (req, res) => {
   }
 };
 
-module.exports._test = { chunks, align, recover, prompt, ocrPrompt };
+module.exports._test = { chunks, align, recover, prompt, ocrPrompt, mapConcurrent };
