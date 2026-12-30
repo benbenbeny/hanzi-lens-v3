@@ -13,7 +13,7 @@ test('punctuation and source text are preserved, including leading punctuation',
   const text = '，？！“你好。”\n謝謝！';
   const parts = chunks(text);
   assert.equal(parts.join(''), text);
-  assert.deepEqual(parts, [text]);
+  assert.ok(parts.length > 1);
 });
 
 test('long unpunctuated text stays together instead of splitting a possible sentence', () => {

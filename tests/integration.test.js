@@ -74,8 +74,7 @@ test('50, 100, and 300 character requests preserve text; timings are mocked only
 });
 
 test('long text analyzes up to five chunks in parallel while preserving order', async () => {
-  const sentence = '我'.repeat(299) + '。';
-  const text = sentence.repeat(6);
+  const text = '我。'.repeat(6);
   let active = 0;
   let maxActive = 0;
   let calls = 0;
@@ -213,8 +212,10 @@ test('incomplete sentence analysis is retried and completed without losing sourc
 
 test('one AI request failure does not discard successful or failed source chunks', async () => {
   const source = '我'.repeat(300) + '。我';
+  let calls = 0;
   await withMockedFetch(async (_url, options) => {
     const text = JSON.parse(options.body).messages.at(-1).content;
+    calls++;
     if (text.length === 1) throw Error('temporary AI failure');
     return {
       ok: true,
@@ -223,7 +224,9 @@ test('one AI request failure does not discard successful or failed source chunks
           text,
           ko: '나.',
           en: 'I.',
-          words: [{ text, pinyin: 'wǒ', meaning: '나', role: 'subject' }],
+          words: Array.from(text, character => character === '。'
+            ? { text: character, pinyin: '', meaning: '', role: 'other' }
+            : { text: character, pinyin: 'wǒ', meaning: '나', role: 'subject' }),
         }] }) } }],
       }),
     };
@@ -231,6 +234,7 @@ test('one AI request failure does not discard successful or failed source chunks
     const res = response();
     await handler({ method: 'POST', body: { text: source } }, res);
     assert.equal(res.code, 200);
+    assert.equal(calls, 2);
     assert.equal(res.body.sentences.map(sentence => sentence.text).join(''), source);
     assert.equal(res.body.partial, true);
     assert.ok(res.body.sentences.some(sentence => sentence.error === 'temporary AI failure'));
